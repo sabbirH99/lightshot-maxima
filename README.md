@@ -6,7 +6,10 @@ Created by **Sabbir Hossain** ([@sabbirH99](https://github.com/sabbirH99)).
 
 ## Download
 
-Get the Windows installer from the **Releases** page of this repository.
+**[Download the Windows installer (.exe)](../../releases/latest/download/Lightshot-Maxima_0.2.0_x64-setup.exe)**
+
+All versions are on the [Releases page](../../releases).
+
 The installer is not code-signed, so Windows SmartScreen may warn you:
 choose **More info**, then **Run anyway**.
 
