@@ -18,6 +18,7 @@ Windows only. A macOS version is not available yet.
 ## Features
 
 - Screenshot a region or a full screen, with rectangle, arrow, ellipse, pen, lens and number pin tools
+- Experimental, off by default (Settings > Experimental): a "Correct" (`C`) or "Wrong" (`W`) label, and an image name label (`I`) that counts Image A, Image B and so on; labels can be dragged and their text edited with a double-click
 - Right double-click outside the selection to bring back the previous selection
 - Record a region as MP4, with computer sound and microphone that can be muted while recording
 - Click ripples and a highlight box tool while recording

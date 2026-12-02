@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { EXPERIMENTAL_OFF, Experimental, RESET_CHOICES, loadExperimental } from "./experimental";
 
 const MODS = ["Control", "Shift", "Alt", "Meta"];
 
@@ -121,6 +122,7 @@ export default function Settings() {
     mic: false,
   });
   const [ffmpeg, setFfmpeg] = useState<boolean | null>(null);
+  const [exp, setExp] = useState<Experimental>(EXPERIMENTAL_OFF);
 
   // At launch this window can ask before the app has finished loading its saved settings
   // (the hotkey then comes back empty). Retry briefly until the values are there.
@@ -138,6 +140,7 @@ export default function Settings() {
         void invoke<string | null>("get_hotkey_error").then((e) => e && setMsg({ ok: false, text: e }));
         void invoke<boolean>("get_genie").then(setGenie);
         void invoke<boolean>("get_sounds").then(setSounds);
+        void loadExperimental().then(setExp);
         void invoke<Folder>("get_save_folder").then(setFolder).catch(() => {});
         void getVersion().then(setVersion).catch(() => {});
         void invoke<RecCfg>("get_rec_settings").then(setRec);
@@ -160,6 +163,14 @@ export default function Settings() {
     const next = { ...rec, ...patch };
     setRec(next);
     void invoke("set_rec_settings", { ...next });
+  };
+
+  const updateExp = (patch: Partial<Experimental>) => {
+    const next = { ...exp, ...patch };
+    setExp(next);
+    void invoke("set_experimental", { ...next }).catch((e) =>
+      setMsg({ ok: false, text: `Could not save the setting: ${e}` })
+    );
   };
 
   const toggleAutostart = async (on: boolean) => {
@@ -318,6 +329,32 @@ export default function Settings() {
               </div>
             </section>
 
+            <h2 className="section-title">Experimental</h2>
+            <p className="section-sub">
+              New screenshot features that are still being tried out. A change applies from the next screenshot.
+            </p>
+            <section className="card">
+              <Toggle
+                title="Correct / Wrong labels"
+                desc="A green or red label on a screenshot, from the toolbar or with C and W."
+                checked={exp.verdict}
+                onChange={(v) => updateExp({ verdict: v })}
+              />
+              <Toggle
+                title="Image name labels"
+                desc="Names screenshots Image A, Image B, Image C and so on, from the toolbar or with I."
+                checked={exp.names}
+                onChange={(v) => updateExp({ names: v })}
+              />
+              <Segmented
+                title="Start again at Image A after"
+                desc="Time since the last copied or saved screenshot that had an image name."
+                value={exp.resetSecs}
+                options={RESET_CHOICES}
+                onChange={(v) => updateExp({ resetSecs: v })}
+              />
+            </section>
+
             <section className="chips">
               <span className={`chip ${ffmpeg ? "good" : "warn"}`}>
                 <i /> {ffmpeg === null ? "Checking ffmpeg…" : ffmpeg ? "ffmpeg ready: small videos" : "ffmpeg not found"}
@@ -419,7 +456,7 @@ export default function Settings() {
             <h1 className="page-title">Shortcuts</h1>
             <p className="page-sub">
               The key you hold while dragging decides the mark. Without a key, the tool picked in the toolbar is used
-              (rectangle at first).
+              (rectangle at first). Experimental shortcuts work after you switch the feature on (Home, Experimental).
             </p>
             <section className="card keys">
               {[
@@ -432,8 +469,13 @@ export default function Settings() {
                 [["Drag"], "Started on a lens: move that lens"],
                 [["Click"], "Pin (2 or more marks get numbers 1, 2, 3 …)"],
                 [["Double-click"], "Select the whole monitor under the pointer"],
+                [["C"], "Experimental: green Correct label (press again to remove it)"],
+                [["W"], "Experimental: red Wrong label (C and W swap it)"],
+                [["I"], "Experimental: image name label, Image A, B, C and so on"],
+                [["Drag"], "Experimental: started on a label, moves it inside the region"],
+                [["Double-click"], "Experimental: on a label, edit its text (Enter keeps it, Esc cancels the edit)"],
                 [["Space", "Drag"], "Move the region and its marks"],
-                [["Right-click"], "Undo last mark (or Ctrl+Z)"],
+                [["Right-click"], "Undo the last mark or label (or Ctrl+Z)"],
                 [["Right double-click"], "Outside the region: bring back the last region"],
                 [["Enter"], "Copy to clipboard"],
                 [["Ctrl", "S"], "Save as PNG"],

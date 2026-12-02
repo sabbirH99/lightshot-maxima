@@ -4,12 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Ann, Kind, Pt, Rect, ZMAX, ZMIN, drawAnnotations, kindFromMods, lensGeom, normRect } from "./annotate";
+import { Label, LabelType, Verdict, drawLabel, labelOffsets, measureLabel, toggleLabel, undoTarget, unit } from "./annotate";
+import { afterExport, loadNameState, offerNow, saveNameState } from "./imageName";
+import { EXPERIMENTAL_OFF, Experimental, loadExperimental } from "./experimental";
+import LabelEdit from "./LabelEdit";
 import { icons } from "./icons";
 import Help from "./Help";
 import { nextPaint } from "./ui";
 
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-type Mode = "idle" | "selecting" | "drawing" | "resizing" | "moving" | "lensmove";
+type Mode = "idle" | "selecting" | "drawing" | "resizing" | "moving" | "lensmove" | "labelmove";
 
 const CURSORS: Record<Handle, string> = {
   n: "ns-resize",
@@ -45,6 +49,13 @@ const TOOLS: [Kind, string][] = [
   ["lens", "Magnifier lens (Ctrl+Shift+drag)"],
   ["pin", "Number pin (Click)"],
 ];
+
+const VERDICT_BUTTONS: [Verdict, string, JSX.Element][] = [
+  ["correct", "Correct label (C)", icons.check],
+  ["wrong", "Wrong label (W)", icons.cross],
+];
+// experimental label keys
+const LABEL_KEYS: Record<string, LabelType> = { c: "correct", w: "wrong", i: "name" };
 
 /** One screenshot per monitor; wr/wb = right/bottom edge of the area above the taskbar. */
 type MonitorShot = Rect & { active: boolean; wr: number; wb: number };
@@ -95,6 +106,9 @@ export default function Overlay() {
   const [drawing, setDrawing] = useState<Kind | null>(null); // the mark being dragged
   const lit = drawing ?? held ?? tool; // toolbar highlight = what a drag draws (or is drawing)
   const syncMods = (e: Mods) => setHeld(heldKind(e));
+  const [exp, setExp] = useState<Experimental>(EXPERIMENTAL_OFF); // read again at every capture
+  const [onLabels, setOnLabels] = useState<LabelType[]>([]); // lights the label buttons
+  const [typed, setTyped] = useState<string | null>(null); // a label's words while they are being typed
   const [dragging, setDragging] = useState(false); // the help button must not catch a drag passing over it
   const tbRef = useRef<HTMLDivElement>(null);
   const [tbPos, setTbPos] = useState<{ left: number; top: number } | null>(null);
@@ -115,6 +129,14 @@ export default function Overlay() {
     anns: [] as Ann[],
     tool: "rect" as Kind,
     cur: null as Ann | null,
+    exp: EXPERIMENTAL_OFF as Experimental,
+    labels: [] as Label[], // in the order they were added, the last one on top
+    editing: null as { label: Label; orig: string } | null, // its words are being typed
+    moved: null as Label | null, // the label being dragged
+    grab: { x: 0, y: 0 } as Pt, // where it was when the drag started
+    grabbed: false, // that drag has left the click tolerance
+    commitClick: false, // the current (multi) click began by ending an edit
+    endKey: "", // the Enter / Esc that ended an edit, while it is still held down
     mode: "idle" as Mode,
     start: { x: 0, y: 0 } as Pt,
     orig: null as Rect | null,
@@ -163,6 +185,8 @@ export default function Overlay() {
     ctx.rect(sel.x, sel.y, sel.w, sel.h);
     ctx.clip();
     drawAnnotations(ctx, s.cur ? [...s.anns, s.cur] : s.anns, S, sel, img);
+    // while one is typed, the text box stands in for it
+    for (const l of s.labels) if (l !== s.editing?.label) drawLabel(ctx, l, sel, S);
     ctx.restore();
 
     // keep border, handles and label inside the monitor holding the region (no bleed onto a neighbour)
@@ -188,7 +212,15 @@ export default function Overlay() {
     const label = `${Math.round(sel.w)} × ${Math.round(sel.h)}`;
     ctx.font = `600 ${12 * S}px system-ui, sans-serif`;
     const tw = ctx.measureText(label).width + 10 * S;
-    const ly = sel.y > 24 * S ? sel.y - 22 * S : sel.y + 4 * S;
+    let ly = sel.y > 24 * S ? sel.y - 22 * S : sel.y + 4 * S;
+    if (ly > sel.y) {
+      // inside the region it must not cover a label: step below any label it would sit on
+      for (const l of s.labels) {
+        const b = measureLabel(ctx, l, sel, S);
+        if (b.x < sel.x + tw && b.y < ly + 18 * S && b.y + b.h > ly) ly = b.y + b.h + 4 * S;
+      }
+      ctx.font = `600 ${12 * S}px system-ui, sans-serif`;
+    }
     ctx.fillStyle = "rgba(20,20,20,0.85)";
     ctx.fillRect(sel.x, ly, tw, 18 * S);
     ctx.fillStyle = "#fff";
@@ -218,6 +250,80 @@ export default function Overlay() {
     return !!sel && p.x >= sel.x && p.x <= sel.x + sel.w && p.y >= sel.y && p.y <= sel.y + sel.h;
   };
 
+  /** Where a label is right now (image px). */
+  const labelRect = (l: Label) => {
+    const s = st.current;
+    const c = canvasRef.current;
+    return c && s.sel ? measureLabel(c.getContext("2d")!, l, s.sel, s.S) : null;
+  };
+
+  /** The topmost label under a point. */
+  const labelAt = (p: Pt) =>
+    [...st.current.labels].reverse().find((l) => {
+      const b = labelRect(l);
+      return !!b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+    }) ?? null;
+
+  const setLabels = (list: Label[]) => {
+    st.current.labels = list;
+    setOnLabels(list.map((l) => l.type));
+  };
+
+  const clearLabels = () => {
+    st.current.editing = null;
+    st.current.moved = null;
+    setTyped(null);
+    setLabels([]);
+  };
+
+  /** Ends typing, if a label is being typed: keeps the words, or puts the earlier ones back. */
+  const endEdit = (keep: boolean, key = "") => {
+    const s = st.current;
+    if (!s.editing) return;
+    const { label, orig } = s.editing;
+    label.text = keep ? label.text.trim() || label.word : orig;
+    s.editing = null;
+    s.endKey = key;
+    setTyped(null);
+    redraw();
+  };
+
+  const startEdit = (label: Label) => {
+    const s = st.current;
+    s.editing = { label, orig: label.text };
+    s.space = false;
+    setTyped(label.text);
+    redraw();
+  };
+
+  // the typed words go straight into the label, so Copy and Save always include them
+  const typeText = (text: string) => {
+    const s = st.current;
+    if (!s.editing) return;
+    s.editing.label.text = text;
+    setTyped(text);
+  };
+
+  const toggle = (type: LabelType) => {
+    const s = st.current;
+    endEdit(true);
+    if (!(type === "name" ? s.exp.names : s.exp.verdict)) return;
+    if (!s.img || !s.sel || s.sel.w <= 0 || s.sel.h <= 0 || s.mode === "selecting") return;
+    const offer =
+      type === "name" ? offerNow(loadNameState(), Date.now(), s.exp.resetSecs * 1000) : undefined;
+    setLabels(toggleLabel(s.labels, type, s.anns.length, s.S, offer));
+    redraw();
+  };
+
+  /** To be called once the screenshot has really been exported: only then is its image name used up.
+   * Takes the name now, because the overlay may be cleared before the export finishes. */
+  const nameUse = () => {
+    const name = st.current.labels.find((l) => l.type === "name");
+    if (!name?.offer) return () => {};
+    const { offer, text } = name;
+    return () => saveNameState(afterExport(offer, text, Date.now()));
+  };
+
   const pickTool = (k: Kind) => {
     st.current.tool = k;
     setTool(k);
@@ -235,6 +341,7 @@ export default function Overlay() {
     s.sel = null;
     s.anns = [];
     s.cur = null;
+    clearLabels();
     s.mode = "idle";
     blank(true);
     setBox(null);
@@ -257,6 +364,7 @@ export default function Overlay() {
     ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
     drawAnnotations(ctx, s.anns, s.S, r, s.img);
+    for (const l of s.labels) drawLabel(ctx, l, r, s.S);
     return c;
   };
 
@@ -329,8 +437,10 @@ export default function Overlay() {
   };
 
   const copy = async () => {
+    endEdit(true);
     const c = exportCanvas();
     if (!c) return;
+    const useName = nameUse();
     const s = st.current;
     const at = { x: s.sel!.x, y: s.sel!.y };
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
@@ -338,6 +448,7 @@ export default function Overlay() {
     const done = invoke("copy_image", new Uint8Array(d.data.buffer), {
       headers: { width: String(c.width), height: String(c.height) },
     });
+    void done.then(useName, () => {}); // a failed copy uses no name (the error still surfaces below)
     if (await invoke<boolean>("get_genie")) {
       setBox(null);
       setReady(false);
@@ -349,8 +460,10 @@ export default function Overlay() {
   };
 
   const saveFile = async () => {
+    endEdit(true);
     const c = exportCanvas();
     if (!c) return;
+    const useName = nameUse();
     const blob: Blob | null = await new Promise((res) => c.toBlob(res, "image/png"));
     if (!blob) return;
     const win = getCurrentWindow();
@@ -378,6 +491,7 @@ export default function Overlay() {
       setTimeout(() => setErr(""), 8000);
       return;
     }
+    useName();
     await win.setAlwaysOnTop(true);
     await closeOverlay();
   };
@@ -412,17 +526,24 @@ export default function Overlay() {
 
   const undo = () => {
     const s = st.current;
-    if (s.anns.length) {
-      s.anns.pop();
-      redraw();
+    const target = undoTarget(s.labels, s.anns.length);
+    if (!target) return;
+    if (target === "mark") s.anns.pop();
+    else {
+      endEdit(true);
+      setLabels(s.labels.filter((l) => l !== target));
     }
+    redraw();
   };
 
   // ---- capture load ----
   useEffect(() => {
     const load = async () => {
       // one raw screenshot per monitor (no PNG encode/decode), painted straight onto the bg layer
-      const infos = await invoke<MonitorShot[]>("get_capture_info");
+      const [infos, experimental] = await Promise.all([
+        invoke<MonitorShot[]>("get_capture_info"),
+        loadExperimental(),
+      ]);
       const bufs = await Promise.all(
         infos.map((_, i) => invoke<ArrayBuffer>("get_capture", { index: i }))
       );
@@ -454,6 +575,11 @@ export default function Overlay() {
       s.sel = null;
       s.anns = [];
       s.cur = null;
+      clearLabels();
+      s.commitClick = false;
+      s.endKey = "";
+      s.exp = experimental;
+      setExp(experimental);
       s.mode = "idle";
       pickTool("rect");
       setHeld(null); // keys still down show up again with their next repeat or mouse move
@@ -493,6 +619,9 @@ export default function Overlay() {
       const s = st.current;
       if (!s.img || startingRec.current) return;
       if (e.key === "Alt") e.preventDefault(); // stop menu-bar focus steal
+      if (s.editing) return; // the text box has the keyboard: no shortcuts
+      // an Enter / Esc held on from ending an edit must not go on to copy or close
+      if (e.repeat && e.key === s.endKey) return;
       if (e.key === "Escape") return void closeOverlay();
       if (e.key === " ") {
         e.preventDefault();
@@ -502,6 +631,13 @@ export default function Overlay() {
       if (e.key === "Enter") return void copy();
       if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === "r") return void record();
       if (e.ctrlKey && e.key.toLowerCase() === "c") return void copy();
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const type = LABEL_KEYS[e.key.toLowerCase()];
+        if (type) {
+          if (!e.repeat) toggle(type); // does nothing while that feature is off
+          return;
+        }
+      }
       if (e.ctrlKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         return void saveFile();
@@ -523,6 +659,7 @@ export default function Overlay() {
     };
     const up = (e: KeyboardEvent) => {
       syncMods(e);
+      if (e.key === st.current.endKey) st.current.endKey = "";
       if (e.key === " ") st.current.space = false;
       if (e.key === "Alt") e.preventDefault();
     };
@@ -577,6 +714,7 @@ export default function Overlay() {
     if (!r) return false;
     s.anns = [];
     s.cur = null;
+    clearLabels();
     s.sel = r;
     redraw();
     syncBox();
@@ -587,6 +725,16 @@ export default function Overlay() {
   const onMouseDown = (e: React.MouseEvent) => {
     const s = st.current;
     if (!s.img) return;
+    if (s.editing) {
+      // pressing elsewhere only keeps the words: no mark, no undo, no new region
+      endEdit(true);
+      s.commitClick = true;
+      rightClick.current = null;
+      return;
+    }
+    // the rest of a double-click that began by ending an edit must not draw or drop the region either
+    if (s.commitClick && e.detail > 1) return;
+    s.commitClick = false;
     if (e.button === 2) {
       // outside the region (or with none) a double right-click brings back the previous region
       if (s.mode === "idle" && !(s.sel && inside(toImg(e)))) {
@@ -620,6 +768,18 @@ export default function Overlay() {
         s.orig = { ...s.sel };
         return;
       }
+      const label = heldKind(e) ? null : labelAt(p);
+      if (label) {
+        // a plain drag on a label moves it (labels are drawn above the marks, so they come first)
+        const b = labelRect(label)!;
+        s.mode = "labelmove";
+        s.moved = label;
+        s.start = p;
+        s.grab = { x: b.x, y: b.y };
+        s.grabbed = false;
+        if (canvasRef.current) canvasRef.current.style.cursor = "grabbing";
+        return;
+      }
       if (inside(p) && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         // plain drag on a lens grabs and moves it
         for (let i = s.anns.length - 1; i >= 0; i--) {
@@ -646,6 +806,7 @@ export default function Overlay() {
     }
     // start a fresh selection
     s.anns = [];
+    clearLabels();
     s.mode = "selecting";
     s.start = p;
     s.sel = { x: p.x, y: p.y, w: 0, h: 0 };
@@ -678,6 +839,19 @@ export default function Overlay() {
         s.cur.b = q;
         if (s.cur.kind === "pin") s.cur.a = q; // a pin follows the pointer until released
         if (s.cur.kind === "pen") s.cur.pts.push(q);
+        redraw();
+        return;
+      }
+      case "labelmove": {
+        const l = s.moved;
+        const b = l && s.labels.includes(l) ? labelRect(l) : null;
+        if (!l || !b || !s.sel) return;
+        const dx = p.x - s.start.x;
+        const dy = p.y - s.start.y;
+        // a few px of slack, so that a double-click does not nudge it
+        if (!s.grabbed && Math.hypot(dx, dy) < 3 * s.S) return;
+        s.grabbed = true;
+        Object.assign(l, labelOffsets(l.type, b, s.sel, s.grab.x + dx, s.grab.y + dy));
         redraw();
         return;
       }
@@ -724,7 +898,8 @@ export default function Overlay() {
           const g = lensGeom(a);
           return Math.hypot(p.x - g.cx, p.y - g.cy) <= g.rad;
         });
-        c.style.cursor = s.space && s.sel ? "move" : h ? CURSORS[h] : onLens ? "grab" : "crosshair";
+        const grab = onLens || (!heldKind(e) && !!labelAt(p));
+        c.style.cursor = s.space && s.sel ? "move" : h ? CURSORS[h] : grab ? "grab" : "crosshair";
       }
     }
   };
@@ -740,6 +915,9 @@ export default function Overlay() {
       if (dist < 6 * s.S) an.kind = "pin"; // plain click = numbered pin
       s.anns.push(an);
       s.cur = null;
+    } else if (s.mode === "labelmove") {
+      s.moved = null;
+      if (canvasRef.current) canvasRef.current.style.cursor = "grab";
     } else if (s.mode === "resizing" && s.sel) {
       s.sel = { x: Math.round(s.sel.x), y: Math.round(s.sel.y), w: Math.round(s.sel.w), h: Math.round(s.sel.h) };
     }
@@ -772,13 +950,20 @@ export default function Overlay() {
   // double-click outside the region = select the whole current monitor
   const onDoubleClick = (e: React.MouseEvent) => {
     const s = st.current;
-    if (!s.img) return;
+    if (!s.img || s.editing) return;
     const p = toImg(e);
-    if (s.sel && inside(p)) return; // inside region: clicks are pins
+    if (s.sel && inside(p)) {
+      // on a label: type its words. Anywhere else inside the region, clicks are pins
+      const label = e.button === 0 && !s.space && !heldKind(e) && !hit(p) ? labelAt(p) : null;
+      if (label) startEdit(label); // also straight after typing in the other label
+      return;
+    }
+    if (s.commitClick) return; // its first click only ended typing
     const m = s.mons.find((r) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h);
     if (!m) return;
     s.anns = [];
     s.cur = null;
+    clearLabels();
     s.mode = "idle";
     s.sel = { ...m };
     redraw();
@@ -825,7 +1010,11 @@ export default function Overlay() {
             ? above
             : clamp(box.y + box.h - h - 8, top + 4, bottom - h - 4), // region fills the screen: inside
     });
-  }, [box, ready]);
+  }, [box, ready, exp]);
+
+  // the text box sits exactly where its label is drawn
+  const editing = typed !== null ? st.current.editing?.label : undefined;
+  const editRect = editing ? labelRect(editing) : null;
 
   return (
     <div
@@ -852,6 +1041,19 @@ export default function Overlay() {
         onDoubleClick={onDoubleClick}
         onWheel={onWheel}
       />
+      {box && editing && editRect && typed !== null && (
+        <LabelEdit
+          type={editing.type}
+          value={typed}
+          word={editing.word}
+          left={editRect.x / st.current.kx}
+          top={editRect.y / st.current.ky}
+          width={editRect.w / st.current.kx}
+          unit={(editRect.k * unit(st.current.S)) / st.current.kx}
+          onChange={typeText}
+          onDone={endEdit}
+        />
+      )}
       {err && <div className="err">{err}</div>}
       {ready && hudMon && !box && (
         // bottom right of the monitor where the hotkey was pressed, above the taskbar
@@ -862,6 +1064,8 @@ export default function Overlay() {
             bottom: window.innerHeight - hudMon.wb / st.current.ky + 14,
           }}
           area={() => cssArea(hudMon)}
+          verdict={exp.verdict}
+          names={exp.names}
         />
       )}
       {box && (
@@ -872,6 +1076,7 @@ export default function Overlay() {
           onMouseDown={(e) => {
             e.stopPropagation();
             e.preventDefault(); // no focus: Enter and Space stay overlay shortcuts
+            endEdit(true); // a label's text box would not lose focus by itself
           }}
         >
           {TOOLS.map(([k, title]) => (
@@ -886,13 +1091,43 @@ export default function Overlay() {
               {icons[k]}
             </button>
           ))}
+          {(exp.verdict || exp.names) && <span className="sep" />}
+          {exp.verdict &&
+            VERDICT_BUTTONS.map(([v, title, icon]) => (
+              <button
+                key={v}
+                className={`icon verdict-${v}${onLabels.includes(v) ? " on" : ""}`}
+                onClick={() => toggle(v)}
+                title={title}
+                aria-label={title}
+                aria-pressed={onLabels.includes(v)}
+              >
+                {icon}
+              </button>
+            ))}
+          {exp.names && (
+            <button
+              className={onLabels.includes("name") ? "icon on" : "icon"}
+              onClick={() => toggle("name")}
+              title="Image name label (I)"
+              aria-label="Image name label (I)"
+              aria-pressed={onLabels.includes("name")}
+            >
+              {icons.tag}
+            </button>
+          )}
           <span className="sep" />
           <button className="icon" onClick={undo} title="Undo (Ctrl+Z, right-click)" aria-label="Undo">{icons.undo}</button>
           <button className="icon" onClick={() => void saveFile()} title="Save (Ctrl+S)" aria-label="Save">{icons.save}</button>
           <button className="rec" onClick={() => void record()} title="Record video (R)">{icons.record}Rec</button>
           <button className="primary" onClick={() => void copy()} title="Copy (Enter)">Copy</button>
           <button className="icon" onClick={() => void closeOverlay()} title="Close (Esc)" aria-label="Close">{icons.close}</button>
-          <Help className="help in-bar" area={() => cssArea(monitorOf(box))} />
+          <Help
+            className="help in-bar"
+            area={() => cssArea(monitorOf(box))}
+            verdict={exp.verdict}
+            names={exp.names}
+          />
         </div>
       )}
     </div>

@@ -8,7 +8,8 @@ const state: Record<string, unknown> = {
   get_genie: true,
   get_sounds: true,
   get_save_folder: { path: "C:\\Users\\you\\Documents\\Lightshot Maxima", is_default: true, problem: null },
-  "plugin:app|version": "0.2.0",
+  "plugin:app|version": "0.3.0",
+  get_experimental: { verdict: false, names: false, resetSecs: 60 },
   ffmpeg_available: true,
   get_rec_settings: {
     fps: 30,

@@ -10,6 +10,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 mod audio;
 mod clock;
+mod experimental;
 mod fx;
 mod rec;
 mod saved;
@@ -69,6 +70,7 @@ struct AppState {
     /// main save folder picked by the user; None = Documents\Lightshot Maxima
     save_dir: Mutex<Option<std::path::PathBuf>>,
     saved: Mutex<saved::LastSaved>,
+    experimental: Mutex<experimental::Experimental>,
 }
 
 fn config_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -124,6 +126,7 @@ fn save_config(app: &AppHandle) {
     let sounds = *st.sounds.lock().unwrap();
     let folder = st.save_dir.lock().unwrap().as_ref().map(|p| p.to_string_lossy().to_string());
     let rc = st.rec.lock().unwrap().cfg.clone();
+    let exp = *st.experimental.lock().unwrap();
     if let Some(p) = config_path(app) {
         if let Some(dir) = p.parent() {
             let _ = fs::create_dir_all(dir);
@@ -133,7 +136,8 @@ fn save_config(app: &AppHandle) {
             serde_json::json!({
                 "hotkey": hotkey, "genie": genie, "sounds": sounds, "folder": folder,
                 "fps": rc.fps, "cursor": rc.cursor, "clipmode": rc.clip, "quality": rc.quality, "keep": rc.keep,
-                "ripple": rc.ripple, "sysaudio": rc.sys_audio, "mic": rc.mic
+                "ripple": rc.ripple, "sysaudio": rc.sys_audio, "mic": rc.mic,
+                "experimental": exp
             })
             .to_string(),
         );
@@ -447,6 +451,8 @@ pub fn run() {
             rec::set_recording_paused,
             get_sounds,
             set_sounds,
+            experimental::get_experimental,
+            experimental::set_experimental,
             get_hotkey_error,
             get_genie,
             set_genie,
@@ -492,6 +498,7 @@ pub fn run() {
             *app.state::<AppState>().sounds.lock().unwrap() = sounds;
             *app.state::<AppState>().save_dir.lock().unwrap() = load_folder(&handle);
             app.state::<AppState>().rec.lock().unwrap().cfg = rec_cfg;
+            *app.state::<AppState>().experimental.lock().unwrap() = experimental::load(config_path(&handle));
             *app.state::<AppState>().hotkey.lock().unwrap() = key.clone();
             *app.state::<AppState>().genie.lock().unwrap() = genie;
             if let Err(e) = register_hotkey(&handle, &key) {

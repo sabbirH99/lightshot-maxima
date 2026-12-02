@@ -14,11 +14,27 @@ const HELP: [string, string][] = [
   ["Esc Esc", "recording: discard"],
 ];
 
+/** Extra rows for the experimental labels that are switched on, listed after "Click". */
+function rows(verdict?: boolean, names?: boolean): [string, string][] {
+  const extra: [string, string][] = [];
+  if (verdict) extra.push(["C / W", "correct / wrong label"]);
+  if (names) extra.push(["I", "image name label"]);
+  if (extra.length) extra.push(["Double-click label", "edit its text"]);
+  const at = HELP.findIndex(([k]) => k === "Click") + 1;
+  return [...HELP.slice(0, at), ...extra, ...HELP.slice(at)];
+}
+
 type Area = { left: number; top: number; right: number; bottom: number };
 
 /** The "?" button: hovering shows the shortcuts. The list opens above (or else below) the button,
  * right-aligned with it, and is kept inside `area` (the monitor it is on). */
-export default function Help(props: { className: string; style?: React.CSSProperties; area: () => Area }) {
+export default function Help(props: {
+  className: string;
+  style?: React.CSSProperties;
+  area: () => Area;
+  verdict?: boolean;
+  names?: boolean;
+}) {
   const tip = useRef<HTMLDListElement>(null);
 
   const place = (e: React.MouseEvent<HTMLElement>) => {
@@ -46,7 +62,7 @@ export default function Help(props: { className: string; style?: React.CSSProper
     >
       <span className="help-btn" aria-label="Shortcuts">?</span>
       <dl ref={tip} className="help-tip">
-        {HELP.map(([k, v]) => (
+        {rows(props.verdict, props.names).map(([k, v]) => (
           <div key={k}>
             <dt>{k}</dt>
             <dd>{v}</dd>

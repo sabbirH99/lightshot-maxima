@@ -31,6 +31,8 @@ export const icons = {
   mic: <Icon>{mic}</Icon>,
   micOff: <Icon>{mic}{slash}</Icon>,
   check: <Icon><path d="m5 12.500 4.500 4.500L19 7.500" /></Icon>,
+  cross: <Icon><path d="m7 7 10 10M17 7 7 17" /></Icon>,
+  tag: <Icon><path d="M3.500 11.500v-7a1 1 0 0 1 1-1h7l9 9-8 8z" /><path d="M8 8h.01" /></Icon>,
   pointer: <Icon><path d="M6 3.500 18.500 13h-6l-3 6.500z" /></Icon>,
   trash: <Icon><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 12.500h9l1-12.500M10 10.500v5.500M14 10.500v5.500" /></Icon>,
   highlight: <Icon><path d="M8 4H5a1 1 0 0 0-1 1v3M16 4h3a1 1 0 0 1 1 1v3M4 16v3a1 1 0 0 0 1 1h3" /><path d="m12 12 8.500 3.200-3.700 1.600-1.600 3.700z" /></Icon>,
