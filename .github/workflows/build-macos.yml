@@ -1,24 +1,24 @@
 name: Build macOS
 
-# Builds the self-contained Mac installer (.dmg) with ffmpeg bundled inside.
+# Builds ONE self-contained Mac installer (.dmg, Apple Silicon + Intel) with ffmpeg bundled inside.
 # Runs by hand (Actions > Build macOS > Run workflow), on version tags, and on pushes to mac-dev.
+# On a tag or a manual run the .dmg is also attached to the GitHub release the README button points to.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release to attach the .dmg to (empty = the latest release)"
+        required: false
   push:
     tags: ["v*"]
     branches: [mac-dev]
 
+permissions:
+  contents: write
+
 jobs:
   dmg:
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            ffmpeg: ffmpeg-darwin-arm64
-          - target: x86_64-apple-darwin
-            ffmpeg: ffmpeg-darwin-x64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,23 +27,38 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.target }}
       - name: Bundle ffmpeg (recording and the final video pass need it)
+        working-directory: src-tauri
         run: |
-          mkdir -p src-tauri/binaries
-          curl -fsSL -o src-tauri/binaries/ffmpeg-${{ matrix.target }} \
-            https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/${{ matrix.ffmpeg }}
-          chmod +x src-tauri/binaries/ffmpeg-${{ matrix.target }}
+          mkdir -p binaries
+          base=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0
+          curl -fsSL -o binaries/ffmpeg-aarch64-apple-darwin $base/ffmpeg-darwin-arm64
+          curl -fsSL -o binaries/ffmpeg-x86_64-apple-darwin  $base/ffmpeg-darwin-x64
+          lipo -create binaries/ffmpeg-aarch64-apple-darwin binaries/ffmpeg-x86_64-apple-darwin -output binaries/ffmpeg-universal-apple-darwin
+          chmod +x binaries/ffmpeg-*
       - run: npm ci
       - name: Compile check (fast feedback on Rust errors)
         working-directory: src-tauri
-        run: cargo check --target ${{ matrix.target }}
-      - run: npx tauri build --target ${{ matrix.target }} --bundles app,dmg
+        run: |
+          cargo check --target aarch64-apple-darwin
+          cargo check --target x86_64-apple-darwin
+      - run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: Give the installer a fixed name
+        run: |
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg Lightshot-Maxima-macOS.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: Lightshot-Maxima-${{ matrix.target }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          name: Lightshot-Maxima-macOS
+          path: Lightshot-Maxima-macOS.dmg
+      - name: Attach to the release (the README download button)
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.release_tag }}"
+          if [ -z "$tag" ]; then tag=$(gh release view --json tagName -q .tagName); fi
+          gh release upload "$tag" Lightshot-Maxima-macOS.dmg --clobber
