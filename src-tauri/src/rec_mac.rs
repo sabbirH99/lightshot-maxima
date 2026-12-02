@@ -266,6 +266,7 @@ fn hide_helpers(app: &AppHandle) {
     }
 }
 
+#[derive(Serialize)]
 pub struct ThumbInfo {
     t_ms: u64,
     w: u32,

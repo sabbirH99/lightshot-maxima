@@ -14,8 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use core_graphics::event::CGMouseButton;
-use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const MIN_DRAG: i32 = 8; // physical px: anything shorter is a plain click
@@ -196,17 +194,26 @@ impl Drop for MouseWatch {
     }
 }
 
-fn button_down(b: CGMouseButton) -> bool {
-    CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, b)
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+}
+
+const COMBINED_SESSION_STATE: i32 = 0; // kCGEventSourceStateCombinedSessionState
+
+/// 0 = left, 1 = right
+fn button_down(button: u32) -> bool {
+    unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, button) }
 }
 
 fn esc_down() -> bool {
-    CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, KEY_ESCAPE)
+    unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, KEY_ESCAPE) }
 }
 
 fn poll(app: &AppHandle, region: Area, bar: Area, ripple: bool, shared: &Arc<Shared>) {
     let names = ["left", "right"];
-    let read = |i: usize| button_down(if i == 0 { CGMouseButton::Left } else { CGMouseButton::Right });
+    let read = |i: usize| button_down(i as u32);
     let mut was_down = [read(0), read(1)];
     let mut drag: Option<Drag> = None;
     let mut esc = DoubleTap { was_down: esc_down(), first: None };
