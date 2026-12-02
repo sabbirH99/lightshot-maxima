@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Lightshot Maxima records your microphone only when you switch it on in a screen recording.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Lightshot Maxima captures the screen so you can pick a region, annotate and share it.</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>

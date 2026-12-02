@@ -13,7 +13,7 @@ All versions are on the [Releases page](../../releases).
 The installer is not code-signed, so Windows SmartScreen may warn you:
 choose **More info**, then **Run anyway**.
 
-Windows only. A macOS version is not available yet.
+Windows is the full version. A macOS build (screenshots, annotation, tray, hotkey; video recording not yet) is built by the "Build macOS" GitHub Action.
 
 ## Features
 

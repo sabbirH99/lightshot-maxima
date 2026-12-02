@@ -1,0 +1,49 @@
+name: Build macOS
+
+# Builds the self-contained Mac installer (.dmg) with ffmpeg bundled inside.
+# Runs by hand (Actions > Build macOS > Run workflow), on version tags, and on pushes to mac-dev.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [mac-dev]
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            ffmpeg: ffmpeg-darwin-arm64
+          - target: x86_64-apple-darwin
+            ffmpeg: ffmpeg-darwin-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - name: Bundle ffmpeg (recording and the final video pass need it)
+        run: |
+          mkdir -p src-tauri/binaries
+          curl -fsSL -o src-tauri/binaries/ffmpeg-${{ matrix.target }} \
+            https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/${{ matrix.ffmpeg }}
+          chmod +x src-tauri/binaries/ffmpeg-${{ matrix.target }}
+      - run: npm ci
+      - name: Compile check (fast feedback on Rust errors)
+        working-directory: src-tauri
+        run: cargo check --target ${{ matrix.target }}
+      - run: npx tauri build --target ${{ matrix.target }} --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lightshot-Maxima-${{ matrix.target }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg

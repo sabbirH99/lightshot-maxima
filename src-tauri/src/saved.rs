@@ -12,6 +12,7 @@ use std::{
 use serde::Serialize;
 use tauri::{ipc::InvokeBody, ipc::Request, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
 use tauri_plugin_dialog::DialogExt;
+#[cfg(windows)]
 use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
@@ -273,7 +274,7 @@ pub fn show_toast(app: &AppHandle) {
         let Some(w) = a.get_webview_window("toast") else { return };
         let _ = w.set_content_protected(true);
         let at = a.cursor_position().map(|p| (p.x as i32, p.y as i32)).unwrap_or((0, 0));
-        let Some(area) = super::work_area(at.0, at.1) else { return };
+        let Some(area) = super::work_area(&a, at.0, at.1) else { return };
         // move onto that monitor first: its display scaling then applies
         let _ = w.set_position(PhysicalPosition::new(area.left, area.top));
         let sf = w.scale_factor().unwrap_or(1.0);
@@ -282,11 +283,18 @@ pub fn show_toast(app: &AppHandle) {
         let _ = w.set_position(PhysicalPosition::new(area.right - tw - gap, area.bottom - th - gap));
         let _ = a.emit_to("toast", "toast", toast);
         // Tauri's show() would activate the window, so it is shown directly
+        #[cfg(windows)]
         if let Ok(h) = w.hwnd() {
             unsafe {
                 let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
                 let _ = SetWindowPos(HWND(h.0 as _), Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             }
+        }
+        // the toast window is configured unfocusable, so show() does not steal the focus here
+        #[cfg(not(windows))]
+        {
+            let _ = w.set_always_on_top(true);
+            let _ = w.show();
         }
     });
 }
@@ -302,22 +310,42 @@ pub fn close_toast(app: AppHandle, state: State<AppState>, id: u64) {
     if state.saved.lock().unwrap().toast_id != id {
         return; // a newer toast has taken its place
     }
+    #[cfg(windows)]
     if let Some(Ok(h)) = app.get_webview_window("toast").map(|w| w.hwnd()) {
         unsafe {
             let _ = ShowWindow(HWND(h.0 as _), SW_HIDE);
         }
+    }
+    #[cfg(not(windows))]
+    if let Some(w) = app.get_webview_window("toast") {
+        let _ = w.hide();
     }
 }
 
 // ---------------------------------------------------------------- Explorer
 
 /// Windows' own id for a path; works with any characters a file name can have.
+#[cfg(windows)]
 fn shell_id(path: &Path) -> Option<*mut ITEMIDLIST> {
     let mut id = std::ptr::null_mut();
     unsafe { SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut id, 0, None) }.ok()?;
     (!id.is_null()).then_some(id)
 }
 
+/// Finder: opens the folder with the file selected, or just the folder when the file is gone.
+#[cfg(not(windows))]
+fn reveal(path: &Path) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("open");
+    if path.is_file() {
+        cmd.arg("-R").arg(path);
+    } else {
+        let dir = path.parent().filter(|d| d.is_dir()).ok_or("the folder is gone")?;
+        cmd.arg(dir);
+    }
+    cmd.status().map_err(|e| e.to_string())?.success().then_some(()).ok_or_else(|| "could not open Finder".to_string())
+}
+
+#[cfg(windows)]
 fn reveal(path: &Path) -> Result<(), String> {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     let result = (|| {
@@ -350,6 +378,7 @@ pub fn reveal_saved(app: AppHandle, state: State<AppState>, id: u64) {
     };
     let Some(file) = file else { return };
     // the click was on our window: let Explorer come to the front
+    #[cfg(windows)]
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }

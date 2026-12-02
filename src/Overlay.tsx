@@ -629,8 +629,8 @@ export default function Overlay() {
         return;
       }
       if (e.key === "Enter") return void copy();
-      if (!e.ctrlKey && !e.altKey && e.key.toLowerCase() === "r") return void record();
-      if (e.ctrlKey && e.key.toLowerCase() === "c") return void copy();
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "r") return void record();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") return void copy();
       if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
         const type = LABEL_KEYS[e.key.toLowerCase()];
         if (type) {
@@ -638,7 +638,7 @@ export default function Overlay() {
           return;
         }
       }
-      if (e.ctrlKey && e.key.toLowerCase() === "s") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         return void saveFile();
       }
@@ -652,7 +652,7 @@ export default function Overlay() {
         }
         return;
       }
-      if ((e.ctrlKey && e.key.toLowerCase() === "z") || e.key === "Backspace" || e.key === "Delete") {
+      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") || e.key === "Backspace" || e.key === "Delete") {
         e.preventDefault();
         undo();
       }

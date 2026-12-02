@@ -8,15 +8,31 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+#[cfg(windows)]
 mod audio;
 mod clock;
 mod experimental;
+#[cfg(windows)]
 mod fx;
+// click ripples, highlight mode and Esc Esc while recording, for macOS
+#[cfg(not(windows))]
+#[path = "fx_mac.rs"]
+mod fx;
+// Windows records through Windows Graphics Capture + WASAPI; macOS has its own module (see rec_mac.rs)
+#[cfg(windows)]
+mod rec;
+#[cfg(not(windows))]
+#[path = "rec_mac.rs"]
 mod rec;
 mod saved;
+#[cfg(windows)]
 mod sound;
 
+#[cfg(windows)]
 const DEFAULT_HOTKEY: &str = "Ctrl+Shift+S";
+/// Mac default: Option+Shift+S, because Cmd+Shift+S is "Save As" in most Mac apps.
+#[cfg(not(windows))]
+const DEFAULT_HOTKEY: &str = "Alt+Shift+S";
 
 struct Shot {
     x: i32,
@@ -39,18 +55,41 @@ struct ShotInfo {
     wb: i32,
 }
 
+/// A monitor's usable rectangle, physical px.
+pub(crate) struct WorkArea {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
 /// The area not covered by the taskbar, on the monitor at this screen position.
-fn work_area(x: i32, y: i32) -> Option<windows::Win32::Foundation::RECT> {
+#[cfg(windows)]
+fn work_area(_app: &AppHandle, x: i32, y: i32) -> Option<WorkArea> {
     use windows::Win32::{
         Foundation::POINT,
         Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     };
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
+    let rc = unsafe {
         GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut info)
             .as_bool()
             .then_some(info.rcWork)
-    }
+    }?;
+    Some(WorkArea { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom })
+}
+
+/// The area not covered by the menu bar and Dock, on the monitor at this screen position.
+#[cfg(not(windows))]
+fn work_area(app: &AppHandle, x: i32, y: i32) -> Option<WorkArea> {
+    let m = app.monitor_from_point(x as f64, y as f64).ok().flatten().or_else(|| app.primary_monitor().ok().flatten())?;
+    let a = m.work_area();
+    Some(WorkArea {
+        left: a.position.x,
+        top: a.position.y,
+        right: a.position.x + a.size.width as i32,
+        bottom: a.position.y + a.size.height as i32,
+    })
 }
 
 #[derive(Default)]
@@ -147,9 +186,14 @@ fn save_config(app: &AppHandle) {
 fn grab(m: &xcap::Monitor) -> Result<Shot, String> {
     let img = m.capture_image().map_err(|e| e.to_string())?;
     let (w, h) = (img.width(), img.height());
+    // xcap reports a monitor's position in points on macOS (physical px on Windows); the overlay works in physical px
+    #[cfg(target_os = "macos")]
+    let sf = m.scale_factor().unwrap_or(1.0);
+    #[cfg(not(target_os = "macos"))]
+    let sf = 1.0_f32;
     Ok(Shot {
-        x: m.x().map_err(|e| e.to_string())?,
-        y: m.y().map_err(|e| e.to_string())?,
+        x: (m.x().map_err(|e| e.to_string())? as f32 * sf).round() as i32,
+        y: (m.y().map_err(|e| e.to_string())? as f32 * sf).round() as i32,
         w,
         h,
         raw: img.into_raw(),
@@ -260,7 +304,7 @@ fn register_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_capture_info(state: State<AppState>) -> Vec<ShotInfo> {
+fn get_capture_info(app: AppHandle, state: State<AppState>) -> Vec<ShotInfo> {
     let (min_x, min_y, _, _) = *state.bounds.lock().unwrap();
     state
         .capture
@@ -269,7 +313,7 @@ fn get_capture_info(state: State<AppState>) -> Vec<ShotInfo> {
         .iter()
         .map(|s| {
             let (right, bottom) = (s.x + s.w as i32, s.y + s.h as i32);
-            let (wr, wb) = work_area(min_x + s.x + s.w as i32 / 2, min_y + s.y + s.h as i32 / 2)
+            let (wr, wb) = work_area(&app, min_x + s.x + s.w as i32 / 2, min_y + s.y + s.h as i32 / 2)
                 .map(|a| ((a.right - min_x).min(right), (a.bottom - min_y).min(bottom)))
                 .unwrap_or((right, bottom));
             ShotInfo { x: s.x, y: s.y, w: s.w, h: s.h, active: s.active, wr, wb }
@@ -293,6 +337,18 @@ fn hide_overlay(app: AppHandle, state: State<AppState>) {
     state.capture.lock().unwrap().clear();
     if let Some(w) = app.get_webview_window("overlay") {
         let _ = w.hide();
+    }
+}
+
+/// "windows" or "macos": the frontend uses it for key names (Ctrl / Cmd) and for what each system can do.
+#[tauri::command]
+fn platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "other"
     }
 }
 
@@ -362,7 +418,11 @@ fn get_tray_target(app: AppHandle, state: State<AppState>) -> (f64, f64) {
             (s.width > 0.0 && inside(c.0, c.1)).then_some(c)
         });
     let (x, y) = from_tray.unwrap_or_else(|| {
-        // fallback: bottom-right of the primary monitor, where the Windows tray lives
+        // fallback: the corner where the tray lives (bottom-right on Windows, top-right menu bar on macOS)
+        #[cfg(target_os = "macos")]
+        if let Ok(Some(m)) = app.primary_monitor() {
+            return (m.position().x as f64 + m.size().width as f64 - 90.0, m.position().y as f64 + 12.0);
+        }
         match app.primary_monitor() {
             Ok(Some(m)) => (
                 m.position().x as f64 + m.size().width as f64 - 90.0,
@@ -431,6 +491,7 @@ pub fn run() {
             get_capture,
             show_overlay,
             hide_overlay,
+            platform,
             get_hotkey,
             set_hotkey,
             rec::start_recording,
@@ -480,7 +541,11 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // launched by Windows at login: stay quietly in the tray
+            // macOS: a menu-bar app, no Dock icon, so closing the window never "quits" it
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            // launched by the system at login: stay quietly in the tray
             if std::env::args().any(|a| a == "--hidden") {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
@@ -490,6 +555,11 @@ pub fn run() {
             for label in ["overlay", "rec-outline", "rec-fx", "recbar", "toast"] {
                 if let Some(w) = app.get_webview_window(label) {
                     fx::no_transitions(&w);
+                    #[cfg(target_os = "macos")]
+                    {
+                        // the overlay must follow the user to any Space, including full-screen apps
+                        let _ = w.set_visible_on_all_workspaces(true);
+                    }
                 }
             }
             std::thread::spawn(rec::find_ffmpeg); // looked up once, before the first recording
